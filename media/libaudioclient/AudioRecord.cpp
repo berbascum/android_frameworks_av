@@ -16,7 +16,7 @@
 */
 
 //#define LOG_NDEBUG 0
-#define LOG_TAG "AudioRecord"
+#define LOG_TAG "AudioRecordHybris"
 
 #include <inttypes.h>
 #include <android-base/macros.h>
@@ -34,6 +34,7 @@
 #include <media/IAudioFlinger.h>
 #include <media/MediaMetricsItem.h>
 #include <media/TypeConverter.h>
+#include <media/camera_record_service.h>
 
 #define WAIT_PERIOD_MS          10
 
@@ -395,6 +396,7 @@ status_t AudioRecord::start(AudioSystem::sync_event_t event, audio_session_t tri
 {
     const int64_t beginNs = systemTime();
     ALOGV("%s(%d): sync event %d trigger session %d", __func__, mPortId, event, triggerSession);
+
     AutoMutex lock(mLock);
 
     status_t status = NO_ERROR;
@@ -438,6 +440,7 @@ status_t AudioRecord::start(AudioSystem::sync_event_t event, audio_session_t tri
     mMarkerReached = false;
     // mActive is checked by restoreRecord_l
     mActive = true;
+
 
     if (!(flags & CBLK_INVALID)) {
         status = mAudioRecord->start(event, triggerSession).transactionError();
@@ -734,7 +737,7 @@ const char * AudioRecord::convertTransferToText(transfer_type transferType) {
 status_t AudioRecord::createRecord_l(const Modulo<uint32_t> &epoch, const String16& opPackageName)
 {
     const int64_t beginNs = systemTime();
-    const sp<IAudioFlinger>& audioFlinger = AudioSystem::get_audio_flinger();
+
     IAudioFlinger::CreateRecordInput input;
     IAudioFlinger::CreateRecordOutput output;
     audio_session_t originalSessionId;
@@ -745,11 +748,12 @@ status_t AudioRecord::createRecord_l(const Modulo<uint32_t> &epoch, const String
     static const int32_t kMaxCreateAttempts = 3;
     int32_t remainingAttempts = kMaxCreateAttempts;
 
-    if (audioFlinger == 0) {
-        ALOGE("%s(%d): Could not get audioflinger", __func__, mPortId);
-        status = NO_INIT;
-        goto exit;
-    }
+    // Get an instance of the CameraRecordInstance over Binder
+    const sp<ICameraRecordService>& recordService = AudioSystem::get_camera_record_service();
+    if (recordService == 0) {
+        ALOGE("Could not get CameraRecordService");
+        return NO_INIT;
+     }
 
     // mFlags (not mOrigFlags) is modified depending on whether fast request is accepted.
     // After fast request is denied, we will request again if IAudioRecord is re-created.
@@ -805,23 +809,25 @@ status_t AudioRecord::createRecord_l(const Modulo<uint32_t> &epoch, const String
     input.sessionId = mSessionId;
     originalSessionId = mSessionId;
 
-    do {
-        record = audioFlinger->createRecord(input, output, &status);
-        if (status == NO_ERROR) {
-            break;
-        }
-        if (status != FAILED_TRANSACTION || --remainingAttempts <= 0) {
-            ALOGE("%s(%d): AudioFlinger could not create record track, status: %d",
-                  __func__, mPortId, status);
-            goto exit;
-        }
-        // FAILED_TRANSACTION happens under very specific conditions causing a state mismatch
-        // between audio policy manager and audio flinger during the input stream open sequence
-        // and can be recovered by retrying.
-        // Leave time for race condition to clear before retrying and randomize delay
-        // to reduce the probability of concurrent retries in locked steps.
-        usleep((20 + rand() % 30) * 10000);
-    } while (1);
+    // Initialize the input reader RecordThread:
+    status = recordService->initRecord(mSampleRate, mFormat, mChannelMask);
+    if (status != NO_ERROR) {
+        ALOGE("Failed to initialize RecordThread: %s", strerror(status));
+        return status;
+    }
+
+    pid_t tid = -1;
+    record = recordService->openRecord(mSampleRate, mFormat,
+                                       mChannelMask,
+                                       mFrameCount,
+                                       tid,
+                                       (int*)&mSessionId,
+                                       &status);
+
+    if (record == 0 || status != NO_ERROR) {
+        ALOGE("CameraRecordService could not create record track, status: %d", status);
+        goto exit;
+    }
 
     ALOG_ASSERT(record != 0);
 

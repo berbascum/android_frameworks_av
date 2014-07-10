@@ -82,6 +82,7 @@ struct StagefrightRecorder : public MediaRecorderBase {
     virtual status_t setPreferredMicrophoneDirection(audio_microphone_direction_t direction);
     virtual status_t setPreferredMicrophoneFieldDimension(float zoom);
             status_t getPortId(audio_port_handle_t *portId) const override;
+            static void onReadAudioCb(void *context);
 
 private:
 
@@ -166,6 +167,7 @@ private:
     // frame buffers will be queued and dequeued
     sp<IGraphicBufferProducer> mGraphicBufferProducer;
     sp<ALooper> mLooper;
+    void onReadAudio();
 
     audio_port_handle_t mSelectedDeviceId;
     bool mDeviceCallbackEnabled;

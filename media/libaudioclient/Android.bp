@@ -78,6 +78,9 @@ cc_library_shared {
         "PlayerBase.cpp",
         "RecordingActivityTracker.cpp",
         "TrackPlayerBase.cpp",
+        "record_thread.cpp",
+        "record_track.cpp",
+        "camera_record_service.cpp",
     ],
     shared_libs: [
         "capture_state_listener-aidl-cpp",
@@ -93,6 +96,7 @@ cc_library_shared {
         "libmediametrics",
         "libmediautils",
         "libnblog",
+        "libpowermanager",
         "libprocessgroup",
         "libutils",
         "libvibrator",
@@ -101,6 +105,8 @@ cc_library_shared {
 
     include_dirs: [
         "frameworks/av/media/libnbaio/include_mono/",
+        "vendor/halium/libhybris/hybris/include",
+        "vendor/halium/libhybris/compat/media",
     ],
     local_include_dirs: [
         "include/media", "aidl"
@@ -120,6 +126,9 @@ cc_library_shared {
         "-Wall",
         "-Werror",
         "-Wno-error=deprecated-declarations",
+        "-Wno-error=unused-variable",
+        "-Wno-error=unused-parameter",
+        "-Wno-error=unused-private-field",
     ],
     sanitize: {
         misc_undefined : [
