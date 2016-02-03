@@ -180,7 +180,7 @@ void MediaCodecList::BinderDeathObserver::binderDied(const wp<IBinder> &who __un
 
 // static
 sp<IMediaCodecList> MediaCodecList::getInstance() {
-    Mutex::Autolock _l(sRemoteInitMutex);
+    /* Mutex::Autolock _l(sRemoteInitMutex);
     if (sRemoteList == nullptr) {
         sMediaPlayer = defaultServiceManager()->getService(String16("media.player"));
         sp<IMediaPlayerService> service =
@@ -198,6 +198,8 @@ sp<IMediaCodecList> MediaCodecList::getInstance() {
         }
     }
     return sRemoteList;
+    // Halium: rely on local codec list */
+    return getLocalInstance();
 }
 
 MediaCodecList::MediaCodecList(std::vector<MediaCodecListBuilderBase*> builders) {
