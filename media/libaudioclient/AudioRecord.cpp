@@ -375,7 +375,7 @@ status_t AudioRecord::set(
     mMarkerReached = false;
     mNewPosition = 0;
     mUpdatePeriod = 0;
-    AudioSystem::acquireAudioSessionId(mSessionId, mClientPid, mClientUid);
+    // AudioSystem::acquireAudioSessionId(mSessionId, mClientPid, mClientUid);
     mSequence = 1;
     mObservedSequence = mSequence;
     mInOverrun = false;
@@ -387,6 +387,8 @@ exit:
     if (status != NO_ERROR) {
         mMediaMetrics.markError(status, __FUNCTION__);
     }
+
+    ALOGD("return status %d", status);
     return status;
 }
 
@@ -443,6 +445,7 @@ status_t AudioRecord::start(AudioSystem::sync_event_t event, audio_session_t tri
 
 
     if (!(flags & CBLK_INVALID)) {
+        ALOGV("mAudioRecord->start()");
         status = mAudioRecord->start(event, triggerSession).transactionError();
         if (status == DEAD_OBJECT) {
             flags |= CBLK_INVALID;
@@ -738,8 +741,7 @@ status_t AudioRecord::createRecord_l(const Modulo<uint32_t> &epoch, const String
 {
     const int64_t beginNs = systemTime();
 
-    IAudioFlinger::CreateRecordInput input;
-    IAudioFlinger::CreateRecordOutput output;
+
     audio_session_t originalSessionId;
     sp<media::IAudioRecord> record;
     void *iMemPointer;
@@ -785,29 +787,9 @@ status_t AudioRecord::createRecord_l(const Modulo<uint32_t> &epoch, const String
         }
     }
 
-    input.attr = mAttributes;
-    input.config.sample_rate = mSampleRate;
-    input.config.channel_mask = mChannelMask;
-    input.config.format = mFormat;
-    input.clientInfo.clientUid = mClientUid;
-    input.clientInfo.clientPid = mClientPid;
-    input.clientInfo.clientTid = -1;
-    if (mFlags & AUDIO_INPUT_FLAG_FAST) {
-        if (mAudioRecordThread != 0) {
-            input.clientInfo.clientTid = mAudioRecordThread->getTid();
-        }
-    }
-    input.opPackageName = opPackageName;
-    input.riid = mTracker->getRiid();
+    // static audio_io_handle_t == 1
+    audio_io_handle_t input = 1;
 
-    input.flags = mFlags;
-    // The notification frame count is the period between callbacks, as suggested by the client
-    // but moderated by the server.  For record, the calculations are done entirely on server side.
-    input.frameCount = mReqFrameCount;
-    input.notificationFrameCount = mNotificationFramesReq;
-    input.selectedDeviceId = mSelectedDeviceId;
-    input.sessionId = mSessionId;
-    originalSessionId = mSessionId;
 
     // Initialize the input reader RecordThread:
     status = recordService->initRecord(mSampleRate, mFormat, mChannelMask);
@@ -816,37 +798,38 @@ status_t AudioRecord::createRecord_l(const Modulo<uint32_t> &epoch, const String
         return status;
     }
 
+    size_t frameCount = mReqFrameCount;
+    size_t temp = frameCount;   // temp may be replaced by a revised value of frameCount,
+                                // but we will still need the original value also
     pid_t tid = -1;
-    record = recordService->openRecord(mSampleRate, mFormat,
-                                       mChannelMask,
-                                       mFrameCount,
-                                       tid,
-                                       (int*)&mSessionId,
-                                       &status);
 
-    if (record == 0 || status != NO_ERROR) {
+    // The notification frame count is the period between callbacks, as suggested by the server.
+    size_t notificationFrames = mNotificationFramesReq;
+
+    sp<IMemory> iMem;           // for cblk
+    sp<IMemory> bufferMem;
+
+    ICameraRecordService::Recording recording = recordService->openRecord(mSampleRate, mFormat,
+                                                                          mChannelMask,
+                                                                          frameCount,
+                                                                          tid,
+                                                                          (int*)&mSessionId,
+                                                                          &status);
+
+    if (recording.ar == 0 || status != NO_ERROR) {
         ALOGE("CameraRecordService could not create record track, status: %d", status);
         goto exit;
     }
 
-    ALOG_ASSERT(record != 0);
+    record = recording.ar;
+    iMem = recording.cblk;
+    bufferMem = recording.buffers;
 
     // AudioFlinger now owns the reference to the I/O handle,
     // so we are no longer responsible for releasing it.
 
-    mAwaitBoost = false;
-    if (output.flags & AUDIO_INPUT_FLAG_FAST) {
-        ALOGI("%s(%d): AUDIO_INPUT_FLAG_FAST successful; frameCount %zu -> %zu",
-              __func__, mPortId,
-              mReqFrameCount, output.frameCount);
-        mAwaitBoost = true;
-    }
-    mFlags = output.flags;
-    mRoutedDeviceId = output.selectedDeviceId;
-    mSessionId = output.sessionId;
-    mSampleRate = output.sampleRate;
+    if (iMem == 0) {
 
-    if (output.cblk == 0) {
         ALOGE("%s(%d): Could not get control block", __func__, mPortId);
         status = NO_INIT;
         goto exit;
@@ -855,7 +838,7 @@ status_t AudioRecord::createRecord_l(const Modulo<uint32_t> &epoch, const String
     //       (see declaration for details).
     //       Either document why it is safe in this case or address the
     //       issue (e.g. by copying).
-    iMemPointer = output.cblk ->unsecurePointer();
+    iMemPointer = iMem->unsecurePointer();
     if (iMemPointer == NULL) {
         ALOGE("%s(%d): Could not get control block pointer", __func__, mPortId);
         status = NO_INIT;
@@ -867,14 +850,14 @@ status_t AudioRecord::createRecord_l(const Modulo<uint32_t> &epoch, const String
     // The buffers are either immediately after the control block,
     // or in a separate area at discretion of server.
     void *buffers;
-    if (output.buffers == 0) {
+    if (bufferMem == 0) {
         buffers = cblk + 1;
     } else {
         // TODO: Using unsecurePointer() has some associated security pitfalls
         //       (see declaration for details).
         //       Either document why it is safe in this case or address the
         //       issue (e.g. by copying).
-        buffers = output.buffers->unsecurePointer();
+        buffers = bufferMem->unsecurePointer();
         if (buffers == NULL) {
             ALOGE("%s(%d): Could not get buffer pointer", __func__, mPortId);
             status = NO_INIT;
@@ -888,41 +871,42 @@ status_t AudioRecord::createRecord_l(const Modulo<uint32_t> &epoch, const String
         mDeathNotifier.clear();
     }
     mAudioRecord = record;
-    mCblkMemory = output.cblk;
-    mBufferMemory = output.buffers;
+    mCblkMemory = iMem;
+    mBufferMemory = bufferMem;
     IPCThreadState::self()->flushCommands();
 
     mCblk = cblk;
     // note that output.frameCount is the (possibly revised) value of mReqFrameCount
-    if (output.frameCount < mReqFrameCount || (mReqFrameCount == 0 && output.frameCount == 0)) {
-        ALOGW("%s(%d): Requested frameCount %zu but received frameCount %zu",
-              __func__, output.portId,
-              mReqFrameCount,  output.frameCount);
+    if (temp < frameCount || (frameCount == 0 && temp == 0)) {
+        ALOGW("%s: Requested frameCount %zu but received frameCount %zu",
+              __func__, frameCount,  temp);
+
     }
+    frameCount = temp;
 
     // Make sure that application is notified with sufficient margin before overrun.
     // The computation is done on server side.
-    if (mNotificationFramesReq > 0 && output.notificationFrameCount != mNotificationFramesReq) {
-        ALOGW("%s(%d): Server adjusted notificationFrames from %u to %zu for frameCount %zu",
-                __func__, output.portId,
-                mNotificationFramesReq, output.notificationFrameCount, output.frameCount);
+    if (notificationFrames == 0 || notificationFrames > frameCount) {
+        ALOGW("%s: Received notificationFrames %zu for frameCount %zu",
+                __func__, notificationFrames, frameCount);
+
     }
-    mNotificationFramesAct = (uint32_t)output.notificationFrameCount;
+    mNotificationFramesAct = notificationFrames;
 
     //mInput != input includes the case where mInput == AUDIO_IO_HANDLE_NONE for first creation
     if (mDeviceCallback != 0) {
         if (mInput != AUDIO_IO_HANDLE_NONE) {
             AudioSystem::removeAudioDeviceCallback(this, mInput, mPortId);
         }
-        AudioSystem::addAudioDeviceCallback(this, output.inputId, output.portId);
+        AudioSystem::addAudioDeviceCallback(this, input, mPortId);
     }
 
-    mPortId = output.portId;
+    mPortId = 0;
     // We retain a copy of the I/O handle, but don't own the reference
-    mInput = output.inputId;
+    mInput = input;
     mRefreshRemaining = true;
 
-    mFrameCount = output.frameCount;
+    mFrameCount = frameCount;
     // If IAudioRecord is re-created, don't let the requested frameCount
     // decrease.  This can confuse clients that cache frameCount().
     if (mFrameCount > mReqFrameCount) {
@@ -947,7 +931,7 @@ status_t AudioRecord::createRecord_l(const Modulo<uint32_t> &epoch, const String
         .set(AMEDIAMETRICS_PROP_SESSIONID, (int32_t)mSessionId)
         .set(AMEDIAMETRICS_PROP_TRACKID, mPortId)
         .set(AMEDIAMETRICS_PROP_SOURCE, toString(mAttributes.source).c_str())
-        .set(AMEDIAMETRICS_PROP_THREADID, (int32_t)output.inputId)
+        .set(AMEDIAMETRICS_PROP_THREADID, (int32_t)input)
         .set(AMEDIAMETRICS_PROP_SELECTEDDEVICEID, (int32_t)mSelectedDeviceId)
         .set(AMEDIAMETRICS_PROP_ROUTEDDEVICEID, (int32_t)mRoutedDeviceId)
         .set(AMEDIAMETRICS_PROP_ENCODING, toString(mFormat).c_str())
