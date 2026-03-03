@@ -66,6 +66,11 @@ const sp<IAudioFlinger> AudioSystem::get_audio_flinger()
         if (gAudioFlinger == 0) {
             sp<IServiceManager> sm = defaultServiceManager();
             sp<IBinder> binder;
+	    // Check if running in CameraRecordService mode (Halium)
+            if (sm->checkService(String16(CameraRecordService::exported_service_name())) != 0) {
+                ALOGW("CameraRecordService mode: Skipping AudioFlinger");
+                return NULL;
+            }
             do {
                 binder = sm->getService(String16("media.audio_flinger"));
                 if (binder != 0)
